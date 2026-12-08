@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dashboard PQC</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --page: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink2: #52514e;
+    --line: rgba(11,11,11,.12); --accent: #2a78d6;
+    --good: #0ca30c; --warning: #fab219; --serious: #ec835a; --critical: #d03b3b; --neutral: #898781;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --page: #0d0d0d; --surface: #1a1a19; --ink: #fff; --ink2: #c3c2b7;
+            --line: rgba(255,255,255,.12); --accent: #3987e5; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--page); color: var(--ink);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 1200px; margin: 0 auto; padding: 24px 16px; display: grid; gap: 16px; }
+  h1 { margin: 0; font-size: 22px; }
+  p { margin: 4px 0 0; color: var(--ink2); }
+  .card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 16px; min-width: 0; }
+  textarea, input, select, button { font: inherit; color: inherit; background: var(--surface);
+         border: 1px solid var(--line); border-radius: 6px; padding: 7px 10px; }
+  textarea { width: 100%; min-height: 130px; resize: vertical; font-family: ui-monospace, Consolas, monospace; }
+  textarea.drag { border: 2px dashed var(--accent); }
+  button { cursor: pointer; }
+  button.primary { background: var(--accent); border-color: var(--accent); color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; margin-top: 12px; }
+  .row:first-child { margin-top: 0; }
+  .row input[type=number] { width: 80px; }
+  .muted { color: var(--ink2); }
+  .error { color: var(--critical); }
+  .track { height: 8px; background: var(--line); border-radius: 4px; overflow: hidden; margin-top: 8px; }
+  .track div { height: 100%; width: 0; background: var(--accent); transition: width .3s; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .tile { text-align: left; padding: 12px 14px; }
+  .tile[aria-pressed=true] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .tile b { display: block; font-size: 28px; font-weight: 600; }
+  .dot { display: inline-block; width: 1.3em; font-weight: 700; }
+  .share { display: flex; gap: 2px; height: 16px; margin-top: 12px; }
+  .share div { min-width: 4px; border-radius: 3px; }
+  .table { overflow-x: auto; margin-top: 12px; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { color: var(--ink2); font-weight: 600; cursor: pointer; white-space: nowrap; user-select: none; }
+  td { overflow-wrap: anywhere; }
+  td:nth-child(2), td:nth-child(3), td:nth-child(5) { white-space: nowrap; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Verificador de criptografía post-cuántica</h1>
+    <p>Revisa intercambio de claves TLS 1.3 y firma del certificado. Analiza solo sitios propios o autorizados.</p>
+  </header>
+
+  <section class="card">
+    <textarea id="urls" aria-label="Lista de URLs" placeholder="Pega una URL o dominio por línea, o arrastra aquí un archivo .txt / .csv"></textarea>
+    <div class="row">
+      <label>Archivo <input type="file" id="file" accept=".txt,.csv,text/plain,text/csv"></label>
+      <label>Hilos <input type="number" id="workers" value="20" min="1" max="100"></label>
+      <label>Timeout (s) <input type="number" id="timeout" value="8" min="1" max="60"></label>
+      <button class="primary" id="start">Analizar</button>
+      <button id="cancel" disabled>Cancelar</button>
+      <span class="muted" id="count">0 líneas</span>
+    </div>
+    <p class="error" id="error" role="alert"></p>
+  </section>
+
+  <section class="card" id="progressCard" hidden>
+    <div id="progressText" aria-live="polite"></div>
+    <div class="track" role="progressbar" aria-valuemin="0" aria-valuemax="100" id="track"><div id="bar"></div></div>
+  </section>
+
+  <div id="output" hidden>
+    <div class="tiles" id="tiles"></div>
+    <div class="share" id="share" aria-hidden="true"></div>
+
+    <section class="card" style="margin-top:16px">
+      <div class="row">
+        <input type="search" id="search" placeholder="Buscar sitio, grupo o detalle" aria-label="Buscar">
+        <button id="csv">Exportar CSV</button>
+        <button id="json">Exportar JSON</button>
+        <span class="muted" id="shown"></span>
+        <button id="prev">Anterior</button>
+        <button id="next">Siguiente</button>
+      </div>
+      <div class="table">
+        <table>
+          <thead><tr id="head"></tr></thead>
+          <tbody id="body"></tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script>
+"use strict";
+const STATES = [
+  ["PQC", "Con PQC", "--good", "✓"],
+  ["SIN_PQC", "Sin PQC", "--serious", "!"],
+  ["SIN_TLS13", "Sin TLS 1.3", "--critical", "✕"],
+  ["INDETERMINADO", "Indeterminado", "--warning", "?"],
+  ["ERROR", "Error", "--neutral", "–"],
+];
+const COLUMNS = [
+  ["Sitio", r => r.host ? r.host + (r.puerto === "443" ? "" : ":" + r.puerto) : r.url],
+  ["Estado", r => r.estado],
+  ["Grupo preferido", r => r.grupo_preferido],
+  ["Grupos PQC", r => r.grupos_pqc.join(", ")],
+  ["Certificado", r => r.firma_certificado],
+  ["Detalle", r => r.detalle],
+];
+const PAGE_SIZE = 100;
+const $ = id => document.getElementById(id);
+
+let results = [], jobId = null, filter = null, page = 0, sort = null;
+
+function el(tag, text, attrs = {}) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;  // nunca innerHTML con datos
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+
+function lines() {
+  return $("urls").value.split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith("#"));
+}
+
+function updateCount() { $("count").textContent = `${lines().length} líneas`; }
+
+async function loadFile(file) {
+  if (!file) return;
+  if (file.size > 2_000_000) { $("error").textContent = "Archivo demasiado grande (máx. 2 MB)."; return; }
+  $("urls").value = await file.text();
+  $("error").textContent = "";
+  updateCount();
+}
+
+$("urls").addEventListener("input", updateCount);
+$("file").addEventListener("change", e => loadFile(e.target.files[0]));
+$("urls").addEventListener("dragover", e => { e.preventDefault(); e.target.classList.add("drag"); });
+$("urls").addEventListener("dragleave", e => e.target.classList.remove("drag"));
+$("urls").addEventListener("drop", e => {
+  e.preventDefault();
+  e.target.classList.remove("drag");
+  if (e.dataTransfer.files.length) loadFile(e.dataTransfer.files[0]);
+});
+
+async function api(path, body) {
+  const options = body === undefined ? {} :
+    { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+  const response = await fetch(path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || response.statusText);
+  return data;
+}
+
+function running(active) {
+  $("start").disabled = active;
+  $("cancel").disabled = !active;
+}
+
+$("start").addEventListener("click", async () => {
+  $("error").textContent = "";
+  running(true);
+  try {
+    const { id } = await api("/api/jobs", {
+      urls: $("urls").value.split(/\r?\n/),
+      hilos: Number($("workers").value) || 20,
+      timeout: Number($("timeout").value) || 8,
+    });
+    jobId = id;
+    results = []; filter = null; page = 0;
+    $("progressCard").hidden = false;
+    $("output").hidden = false;
+    render();
+    await poll(id);
+  } catch (e) {
+    $("error").textContent = e.message;
+  }
+  running(false);
+});
+
+$("cancel").addEventListener("click", async () => {
+  $("cancel").disabled = true;
+  try { await api(`/api/jobs/${jobId}/cancelar`, {}); }
+  catch (e) { $("error").textContent = e.message; }
+});
+
+async function poll(id) {
+  const started = Date.now();
+  for (;;) {
+    const data = await api(`/api/jobs/${id}?desde=${results.length}`);
+    results.push(...data.resultados);
+    const percent = Math.floor(data.revisados * 100 / data.total);
+    const state = data.terminado ? (data.cancelado ? "Cancelado" : "Terminado")
+                                 : (data.cancelado ? "Cancelando" : "Analizando");
+    $("progressText").textContent =
+      `${state}: ${data.revisados} de ${data.total} sitios (${percent}%) · ${Math.round((Date.now() - started) / 1000)} s`;
+    $("bar").style.width = percent + "%";
+    $("track").setAttribute("aria-valuenow", percent);
+    if (data.resultados.length) render();
+    if (data.terminado) return;
+    await new Promise(done => setTimeout(done, 700));
+  }
+}
+
+function visible() {
+  const query = $("search").value.toLowerCase();
+  const rows = results.filter(r => (!filter || r.estado === filter) &&
+    (!query || COLUMNS.some(([, get]) => get(r).toLowerCase().includes(query))));
+  return rows.sort((a, b) => sort
+    ? sort.dir * COLUMNS[sort.col][1](a).localeCompare(COLUMNS[sort.col][1](b), "es", { numeric: true })
+    : a.indice - b.indice);
+}
+
+function renderSummary() {
+  const total = results.length;
+  const focused = document.activeElement?.dataset?.state;
+  $("tiles").replaceChildren();
+  $("share").replaceChildren();
+  for (const [key, label, color, icon] of STATES) {
+    const n = results.filter(r => r.estado === key).length;
+    const percent = total ? Math.round(n * 100 / total) : 0;
+    const tile = el("button", undefined, { class: "card tile", "aria-pressed": filter === key, "data-state": key });
+    const title = el("span");
+    const mark = el("span", icon, { class: "dot" });
+    mark.style.color = `var(${color})`;
+    title.append(mark, label);
+    tile.append(title, el("b", n), el("span", `${percent}%`, { class: "muted" }));
+    tile.onclick = () => { filter = filter === key ? null : key; page = 0; render(); };
+    $("tiles").append(tile);
+    if (key === focused) tile.focus();
+    if (n) {
+      const part = el("div", undefined, { title: `${label}: ${n} (${percent}%)` });
+      part.style.flex = `${n} 0 0`;
+      part.style.background = `var(${color})`;
+      $("share").append(part);
+    }
+  }
+}
+
+function renderTable() {
+  $("head").replaceChildren(...COLUMNS.map(([name], i) => {
+    const arrow = sort?.col === i ? (sort.dir > 0 ? " ▲" : " ▼") : "";
+    const th = el("th", name + arrow);
+    th.onclick = () => { sort = { col: i, dir: sort?.col === i ? -sort.dir : 1 }; renderTable(); };
+    return th;
+  }));
+  const rows = visible();
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  page = Math.min(page, pages - 1);
+  $("body").replaceChildren(...rows.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE).map(r => {
+    const tr = el("tr");
+    COLUMNS.forEach(([, get], i) => {
+      const td = el("td", get(r) || "–");
+      if (i === 1) {
+        const [, label, color, icon] = STATES.find(s => s[0] === r.estado);
+        const mark = el("span", icon, { class: "dot" });
+        mark.style.color = `var(${color})`;
+        td.replaceChildren(mark, label);
+      }
+      tr.append(td);
+    });
+    return tr;
+  }));
+  const pqcCerts = results.filter(r => r.certificado_pqc).length;
+  $("shown").textContent = `${rows.length} filas · página ${page + 1} de ${pages} · certificados PQC: ${pqcCerts}`;
+  $("prev").disabled = page === 0;
+  $("next").disabled = page >= pages - 1;
+}
+
+function render() { renderSummary(); renderTable(); }
+
+$("search").addEventListener("input", () => { page = 0; renderTable(); });
+$("prev").addEventListener("click", () => { page--; renderTable(); });
+$("next").addEventListener("click", () => { page++; renderTable(); });
+
+function download(name, type, content) {
+  const link = el("a", undefined, { href: URL.createObjectURL(new Blob([content], { type })), download: name });
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+// El apóstrofo evita que Excel interprete como fórmula un valor de la lista
+const csvCell = v => {
+  let text = String(v);
+  if (/^[=+\-@\t\r]/.test(text)) text = "'" + text;
+  return `"${text.replaceAll('"', '""')}"`;
+};
+
+$("csv").addEventListener("click", () => {
+  const keys = ["url", "host", "puerto", "estado", "grupos_pqc", "grupo_preferido",
+                "firma_certificado", "certificado_pqc", "detalle"];
+  const rows = [...results].sort((a, b) => a.indice - b.indice).map(r =>
+    keys.map(k => csvCell(k === "grupos_pqc" ? r[k].join(" ") : r[k])).join(","));
+  download("resultado_pqc.csv", "text/csv", "\ufeff" + [keys.join(","), ...rows].join("\r\n"));
+});
+
+$("json").addEventListener("click", () => {
+  const rows = [...results].sort((a, b) => a.indice - b.indice).map(({ indice, ...rest }) => rest);
+  download("resultado_pqc.json", "application/json", JSON.stringify(rows, null, 2));
+});
+</script>
+</body>
+</html>
